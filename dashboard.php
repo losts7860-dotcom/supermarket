@@ -1,54 +1,78 @@
 <?php
 session_start();
-include "config.php";
+include "config.php"; // Ensure this connects to your DB
 
-// Redirect to login if not logged in
-if(!isset($_SESSION['role'])){
+if(!isset($_SESSION['user']) || !isset($_SESSION['role'])){
     header("Location: index.php");
     exit();
 }
 
-$role = $_SESSION['role'];
 $user = $_SESSION['user'];
+$role = $_SESSION['role'];
+$page = isset($_GET['page']) ? $_GET['page'] : 'home';
+$message = "";
 
-// Handle Add/Update Item (Worker only)
-if(isset($_POST['add_item'])){
-    $name = $_POST['name'];
-    $serial = $_POST['serial'];
-    $price = $_POST['price'];
-    $qty = $_POST['quantity'];
+// ================= ACTION LOGIC =================
+
+// 1. ADD ITEM
+if(isset($_POST['add']) && $role=='worker'){
+    $name = $conn->real_escape_string($_POST['name']);
+    $serial = $conn->real_escape_string($_POST['serial']);
+    $price = floatval($_POST['price']);
+    $quantity = floatval($_POST['quantity']);
+    $unit = $conn->real_escape_string($_POST['unit']);
 
     $check = $conn->query("SELECT * FROM items WHERE serial='$serial'");
-    if($check->num_rows>0){
-        $conn->query("UPDATE items SET quantity=quantity+$qty, price='$price' WHERE serial='$serial'");
-        $add_msg = "Item updated successfully!";
+    if($check->num_rows > 0){
+        $conn->query("UPDATE items SET quantity=quantity+$quantity, price='$price' WHERE serial='$serial'");
+        $message = "<div class='success'>Item exists, quantity updated!</div>";
     } else {
-        $conn->query("INSERT INTO items(name, serial, price, quantity) VALUES('$name','$serial','$price','$qty')");
-        $add_msg = "Item added successfully!";
+        $conn->query("INSERT INTO items(name,serial,price,quantity,unit) VALUES('$name','$serial','$price','$quantity','$unit')");
+        $message = "<div class='success'>New item added successfully!</div>";
     }
 }
 
-// Handle Sell Item (Worker only)
-if(isset($_POST['sell_item'])){
-    $serial = $_POST['sell_serial'];
-    $qty = $_POST['sell_quantity'];
-
-    $item_res = $conn->query("SELECT * FROM items WHERE serial='$serial'");
-    if($item_res->num_rows>0){
-        $item = $item_res->fetch_assoc();
-        if($item['quantity'] >= $qty){
-            $new_qty = $item['quantity'] - $qty;
-            $total = $item['price'] * $qty;
-
-            $conn->query("UPDATE items SET quantity='$new_qty' WHERE serial='$serial'");
-            $conn->query("INSERT INTO sales(item_id, qty, total, sold_by) VALUES('{$item['id']}','$qty','$total','$user')");
-
-            $sell_msg = "Sold $qty of {$item['name']} successfully! Total: $total";
-        } else {
-            $sell_msg = "Error: Not enough stock available!";
-        }
+// 2. SELL ITEM
+if(isset($_POST['sell']) && $role=='worker'){
+    $id = intval($_POST['item_id']);
+    $qty = floatval($_POST['qty']);
+    $item = $conn->query("SELECT * FROM items WHERE id=$id")->fetch_assoc();
+    
+    if($item && $item['quantity'] >= $qty){
+        $newQty = $item['quantity'] - $qty;
+        $total = $qty * $item['price'];
+        $conn->query("UPDATE items SET quantity=$newQty WHERE id=$id");
+        $conn->query("INSERT INTO sales(item_id,qty,total,sold_by) VALUES($id,$qty,$total,'$user')");
+        $message = "<div class='success'>Sold: $qty {$item['unit']} of {$item['name']} ($$total)</div>";
     } else {
-        $sell_msg = "Error: Item with serial '$serial' not found!";
+        $message = "<div class='error'>Error: Not enough stock!</div>";
+    }
+}
+
+// 3. UPDATE ITEM
+if(isset($_POST['update']) && $role=='worker'){
+    $id = intval($_POST['id']);
+    $price = floatval($_POST['price']);
+    $quantity = floatval($_POST['quantity']);
+    $conn->query("UPDATE items SET price='$price', quantity=quantity+$quantity WHERE id=$id");
+    $message = "<div class='success'>Item updated successfully!</div>";
+}
+
+// 4. ADMIN BACKUP
+if($role=='admin' && isset($_POST['backup_day'])){
+    $date = $_POST['backup_date'];
+    $sales = $conn->query("SELECT sales.*, items.name, items.unit FROM sales JOIN items ON sales.item_id=items.id WHERE DATE(sale_date)='$date'");
+    if($sales->num_rows > 0){
+        $file="backup_$date.csv";
+        $fp = fopen($file,"w");
+        fputcsv($fp,['Item','Qty','Unit','Total','Sold By','Sale Date']);
+        while($row=$sales->fetch_assoc()){
+            fputcsv($fp,[$row['name'],$row['qty'],$row['unit'],$row['total'],$row['sold_by'],$row['sale_date']]);
+        }
+        fclose($fp);
+        $message = "<div class='success'>Backup file '$file' created in your folder!</div>";
+    } else {
+        $message = "<div class='error'>No sales found for $date</div>";
     }
 }
 ?>
@@ -56,117 +80,189 @@ if(isset($_POST['sell_item'])){
 <!DOCTYPE html>
 <html>
 <head>
-<title><?php echo ucfirst($role); ?> Dashboard</title>
+    <title>Supermarket System</title>
+    <style>
+        body{margin:0;font-family: 'Segoe UI', Arial; background:#f4f6f9; display:flex;}
+        .sidebar{width:220px; height:100vh; background:#2c3e50; color:white; position:fixed;}
+        .sidebar h2{text-align:center; padding:20px 0; background:#1a252f; margin:0;}
+        .sidebar a{display:block; padding:15px; color:#bdc3c7; text-decoration:none; border-bottom:1px solid #34495e;}
+        .sidebar a:hover{background:#34495e; color:white;}
+        .container{margin-left:220px; padding:30px; width:100%;}
+        .card{background:white; padding:20px; border-radius:8px; box-shadow:0 4px 6px rgba(0,0,0,0.1); margin-bottom:20px;}
+        table{width:100%; border-collapse:collapse; margin-top:15px;}
+        th,td{border:1px solid #eee; padding:12px; text-align:left;}
+        th{background:#f8f9fa;}
+        input, select, button{padding:10px; margin:5px 0; border:1px solid #ddd; border-radius:4px; width: 100%; max-width: 400px; display: block;}
+        button{cursor:pointer; background:#3498db; color:white; border:none; width: auto; display: inline-block;}
+        button:hover{opacity:0.9;}
+        .success{background:#d4edda; color:#155724; padding:15px; border-radius:5px; margin-bottom:20px;}
+        .error{background:#f8d7da; color:#721c24; padding:15px; border-radius:5px; margin-bottom:20px;}
+    </style>
 </head>
-<body style="margin:0;font-family:Arial;background:#f4f6f9;">
+<body>
 
-<div style="background:#2c3e50;color:white;padding:15px;position:relative;">
-<h2 style="margin:0;"><?php echo ucfirst($role); ?> Dashboard</h2>
-<a href="logout.php" style="color:white;text-decoration:none;position:absolute;right:20px;top:15px;background:red;padding:6px 12px;border-radius:5px;">Logout</a>
+<div class="sidebar">
+    <h2>POS System</h2>
+    <a href="?page=home">🏠 Dashboard</a>
+    
+    <?php if($role=='worker'){ ?>
+        <a href="?page=add">➕ Add Item</a>
+        <a href="?page=sell">🛒 Sell Item</a>
+        <a href="?page=update">🔄 Update Stock</a>
+        <a href="?page=search">🔍 Search</a>
+        <a href="?page=today_sold">📄 Today's Sales</a>
+    <?php } ?>
+
+    <?php if($role=='admin'){ ?>
+        <a href="?page=daily">📅 Daily Report</a>
+        <a href="?page=monthly">🗓️ Monthly Report</a>
+        <a href="?page=backup">💾 Backup Center</a>
+    <?php } ?>
+    
+    <a href="logout.php" style="color:#e74c3c;">Logout</a>
 </div>
 
-<div style="padding:20px;">
+<div class="container">
+    <?php if($message) echo $message; ?>
 
-<!-- Worker Links -->
-<?php if($role=='worker'){ ?>
-<div style="margin-bottom:20px; display:flex; gap:15px;">
-    <a href="#addItem" style="background:#27ae60;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;box-shadow:0 2px 5px rgba(0,0,0,0.2);font-weight:bold;">Add Item</a>
-    <a href="#sellItem" style="background:#e67e22;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;box-shadow:0 2px 5px rgba(0,0,0,0.2);font-weight:bold;">Sell Item</a>
-</div>
-<?php } ?>
+    <?php if($page=='home'){ ?>
+        <div class="card">
+            <h3>Current Inventory</h3>
+            <table>
+                <tr><th>Name</th><th>Serial</th><th>Price</th><th>Stock</th><th>Unit</th></tr>
+                <?php
+                $q=$conn->query("SELECT * FROM items ORDER BY name ASC");
+                while($row=$q->fetch_assoc()){
+                    // FIXED: Removed the extra $ sign from $row['price']
+                    echo "<tr>
+                            <td>{$row['name']}</td>
+                            <td>{$row['serial']}</td>
+                            <td>$ {$row['price']}</td>
+                            <td>{$row['quantity']}</td>
+                            <td>{$row['unit']}</td>
+                          </tr>";
+                }
+                ?>
+            </table>
+        </div>
+    <?php } ?>
 
-<!-- Admin Excel Export -->
-<?php if($role=='admin'){ ?>
-<a href="export_excel.php" style="text-decoration:none;background:#8e44ad;color:white;padding:10px 20px;border-radius:5px;box-shadow:0 2px 5px rgba(0,0,0,0.2);margin-bottom:20px;display:inline-block;">Export Backup Excel</a>
-<?php } ?>
+    <?php if($page=='add' && $role=='worker'){ ?>
+        <div class="card">
+            <h3>Add New Product</h3>
+            <form method="POST" action="?page=add">
+                <input type="text" name="name" placeholder="Item Name" required>
+                <input type="text" name="serial" placeholder="Serial/Barcode">
+                <input type="number" step="0.01" name="price" placeholder="Price" required>
+                <input type="number" step="0.01" name="quantity" placeholder="Initial Stock" required>
+                <input type="text" name="unit" value="pcs">
+                <button name="add">Save Item</button>
+            </form>
+        </div>
+    <?php } ?>
 
-<!-- Add Item Form -->
-<?php if($role=='worker'){ ?>
-<div id="addItem" style="background:white;padding:20px;border-radius:10px;box-shadow:0 3px 10px rgba(0,0,0,0.2);max-width:700px;margin-bottom:20px;">
-<h3 style="margin-top:0;color:#2c3e50;">Add / Update Item</h3>
-<?php if(isset($add_msg)){ ?><p style="color:green;font-weight:bold;"><?php echo $add_msg; ?></p><?php } ?>
-<form method="POST" style="display:grid;grid-template-columns:1fr 1fr;gap:15px;">
-    <div style="display:flex;flex-direction:column;">
-        <label style="margin-bottom:5px;font-weight:bold;">Item Name</label>
-        <input name="name" placeholder="Enter item name" required style="padding:10px;border:1px solid #ccc;border-radius:5px;">
-    </div>
-    <div style="display:flex;flex-direction:column;">
-        <label style="margin-bottom:5px;font-weight:bold;">Serial</label>
-        <input name="serial" placeholder="Enter serial" required style="padding:10px;border:1px solid #ccc;border-radius:5px;">
-    </div>
-    <div style="display:flex;flex-direction:column;">
-        <label style="margin-bottom:5px;font-weight:bold;">Price</label>
-        <input name="price" type="number" step="0.01" placeholder="Enter price" required style="padding:10px;border:1px solid #ccc;border-radius:5px;">
-    </div>
-    <div style="display:flex;flex-direction:column;">
-        <label style="margin-bottom:5px;font-weight:bold;">Quantity</label>
-        <input name="quantity" type="number" placeholder="Enter quantity" required style="padding:10px;border:1px solid #ccc;border-radius:5px;">
-    </div>
-    <div style="grid-column:1 / -1;text-align:right;">
-        <button name="add_item" style="background:#27ae60;color:white;padding:10px 25px;border:none;border-radius:5px;font-size:16px;cursor:pointer;box-shadow:0 2px 5px rgba(0,0,0,0.2);">Add / Update Item</button>
-    </div>
-</form>
-</div>
-<?php } ?>
+    <?php if($page=='sell' && $role=='worker'){ ?>
+        <div class="card">
+            <h3>Process Sale</h3>
+            <form method="POST" action="?page=sell">
+                <select name="item_id" required>
+                    <option value="">Select Product</option>
+                    <?php
+                    $r=$conn->query("SELECT * FROM items WHERE quantity > 0");
+                    while($row=$r->fetch_assoc()){
+                        echo "<option value='{$row['id']}'>{$row['name']} (Available: {$row['quantity']})</option>";
+                    }
+                    ?>
+                </select>
+                <input type="number" step="0.01" name="qty" placeholder="Quantity to Sell" required>
+                <button name="sell" style="background:#27ae60;">Confirm Sale</button>
+            </form>
+        </div>
+    <?php } ?>
 
-<!-- Sell Item Form -->
-<?php if($role=='worker'){ ?>
-<div id="sellItem" style="background:white;padding:20px;border-radius:10px;box-shadow:0 3px 10px rgba(0,0,0,0.2);max-width:700px;margin-bottom:20px;">
-<h3 style="margin-top:0;color:#2c3e50;">Sell Item</h3>
-<?php if(isset($sell_msg)){ ?><p style="font-weight:bold;color:<?php echo strpos($sell_msg,'Error')!==false?'red':'green'; ?>"><?php echo $sell_msg; ?></p><?php } ?>
-<form method="POST" style="display:grid;grid-template-columns:1fr 1fr;gap:15px;">
-    <div style="display:flex;flex-direction:column;">
-        <label style="margin-bottom:5px;font-weight:bold;">Item Serial</label>
-        <input type="text" name="sell_serial" placeholder="Enter item serial" required style="padding:10px;border:1px solid #ccc;border-radius:5px;">
-    </div>
-    <div style="display:flex;flex-direction:column;">
-        <label style="margin-bottom:5px;font-weight:bold;">Quantity</label>
-        <input type="number" name="sell_quantity" placeholder="Enter quantity" required style="padding:10px;border:1px solid #ccc;border-radius:5px;">
-    </div>
-    <div style="grid-column:1 / -1;text-align:right;">
-        <button name="sell_item" style="background:#e67e22;color:white;padding:10px 25px;border:none;border-radius:5px;font-size:16px;cursor:pointer;box-shadow:0 2px 5px rgba(0,0,0,0.2);">Sell Item</button>
-    </div>
-</form>
-</div>
-<?php } ?>
+    <?php if($page=='update' && $role=='worker'){ ?>
+        <div class="card">
+            <h3>Update Price/Stock</h3>
+            <form method="POST" action="?page=update">
+                <select name="id" required>
+                    <option value="">Select Item to Update</option>
+                    <?php
+                    $r=$conn->query("SELECT * FROM items");
+                    while($row=$r->fetch_assoc()){
+                        echo "<option value='{$row['id']}'>{$row['name']}</option>";
+                    }
+                    ?>
+                </select>
+                <input type="number" step="0.01" name="price" placeholder="New Price" required>
+                <input type="number" step="0.01" name="quantity" placeholder="Add to Stock (e.g. 10)" required>
+                <button name="update">Update Item</button>
+            </form>
+        </div>
+    <?php } ?>
 
-<!-- Items Table -->
-<h3>All Items</h3>
-<table style="width:100%;border-collapse:collapse;background:white;box-shadow:0 2px 5px rgba(0,0,0,0.2);margin-bottom:20px;">
-<tr style="background:#34495e;color:white;">
-<th style="padding:10px;">Name</th>
-<th>Serial</th>
-<th>Price</th>
-<th>Quantity</th>
-</tr>
-<?php
-$res = $conn->query("SELECT * FROM items");
-while($row = $res->fetch_assoc()){
-    echo "<tr style='text-align:center;border-bottom:1px solid #ddd'>
-    <td>{$row['name']}</td>
-    <td>{$row['serial']}</td>
-    <td>{$row['price']}</td>
-    <td>{$row['quantity']}</td>
-    </tr>";
-}
-?>
-</table>
+    <?php if($page=='search' && $role=='worker'){ ?>
+        <div class="card">
+            <h3>Search Inventory</h3>
+            <form method="GET">
+                <input type="hidden" name="page" value="search">
+                <input type="text" name="q" placeholder="Search by name or serial..." value="<?php echo isset($_GET['q']) ? htmlspecialchars($_GET['q']) : ''; ?>">
+                <button type="submit">Search</button>
+            </form>
+            <?php if(isset($_GET['q'])){
+                $sq = $conn->real_escape_string($_GET['q']);
+                $res = $conn->query("SELECT * FROM items WHERE name LIKE '%$sq%' OR serial LIKE '%$sq%'");
+                echo "<table><tr><th>Name</th><th>Serial</th><th>Price</th><th>Stock</th></tr>";
+                while($r = $res->fetch_assoc()){
+                    echo "<tr><td>{$r['name']}</td><td>{$r['serial']}</td><td>$ {$r['price']}</td><td>{$r['quantity']}</td></tr>";
+                }
+                echo "</table>";
+            } ?>
+        </div>
+    <?php } ?>
 
-<!-- Sales Summary -->
-<div style="background:white;padding:20px;border-radius:8px;box-shadow:0 2px 5px rgba(0,0,0,0.2);width:300px;">
-<h3>Sales Summary</h3>
-<?php
-if($role=='admin'){
-    $s = $conn->query("SELECT SUM(total) AS money FROM sales")->fetch_assoc();
-    $money = $s['money'] ?? 0;
-    echo "<p style='font-size:20px;color:green;'>Total Money Earned: <strong>$money</strong></p>";
-}else{
-    $s = $conn->query("SELECT SUM(total) AS money FROM sales WHERE sold_by='$user'")->fetch_assoc();
-    $money = $s['money'] ?? 0;
-    echo "<p style='font-size:20px;color:green;'>Your Money Earned: <strong>$money</strong></p>";
-}
-?>
-</div>
+    <?php if($page=='today_sold' && $role=='worker'){ ?>
+        <div class="card">
+            <h3>My Sales Today</h3>
+            <?php
+            $q=$conn->query("SELECT sales.*, items.name FROM sales JOIN items ON sales.item_id=items.id WHERE DATE(sale_date)=CURDATE() AND sold_by='$user'");
+            $total = 0;
+            echo "<table><tr><th>Item</th><th>Qty</th><th>Total Price</th></tr>";
+            while($row=$q->fetch_assoc()){
+                $total += $row['total'];
+                echo "<tr><td>{$row['name']}</td><td>{$row['qty']}</td><td>$ {$row['total']}</td></tr>";
+            }
+            echo "</table><h3>Total Sold: $ $total</h3>";
+            ?>
+        </div>
+    <?php } ?>
+
+    <?php if($page=='backup' && $role=='admin'){ ?>
+        <div class="card">
+            <h3>System Backup Center</h3>
+            <p>Export daily sales to a CSV file.</p>
+            <form method="POST" action="?page=backup">
+                <input type="date" name="backup_date" value="<?php echo date('Y-m-d'); ?>" required>
+                <button name="backup_day" style="background:#f39c12;">Generate CSV Backup</button>
+            </form>
+        </div>
+    <?php } ?>
+
+    <?php if(($page=='daily' || $page=='monthly') && $role=='admin'){ ?>
+        <div class="card">
+            <h3>Sales Report - <?php echo ucfirst($page); ?></h3>
+            <?php
+            $filter = ($page == 'daily') ? "DATE(sale_date)=CURDATE()" : "MONTH(sale_date)=MONTH(CURDATE()) AND YEAR(sale_date)=YEAR(CURDATE())";
+            $q=$conn->query("SELECT sales.*, items.name FROM sales JOIN items ON sales.item_id=items.id WHERE $filter");
+            $total = 0;
+            echo "<table><tr><th>Item</th><th>Qty</th><th>Total</th><th>Sold By</th><th>Date</th></tr>";
+            while($row=$q->fetch_assoc()){
+                $total += $row['total'];
+                echo "<tr><td>{$row['name']}</td><td>{$row['qty']}</td><td>$ {$row['total']}</td><td>{$row['sold_by']}</td><td>{$row['sale_date']}</td></tr>";
+            }
+            echo "</table><h2>Total Revenue: $ $total</h2>";
+            ?>
+        </div>
+    <?php } ?>
 
 </div>
 </body>
